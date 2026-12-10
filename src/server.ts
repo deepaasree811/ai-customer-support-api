@@ -4,6 +4,7 @@ import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { env } from "./env.js";
 import { getHistory, saveMessage } from "./messages.js";
 import { getStatus, withRetry } from "./retry.js";
+import { PROMPT_VERSION, SUPPORT_SYSTEM_PROMPT } from "./prompts.js";
 
 const ai = new GoogleGenAI({
     apiKey: env.GEMINI_API_KEY,
@@ -12,13 +13,6 @@ const ai = new GoogleGenAI({
 const MODEL = "gemini-3.6-flash";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-const SYSTEM_INSTRUCTION =
-    "You are a friendly support agent for StyleKart, a fashion store. " +
-    "Returns are accepted within 7 days of delivery if items are unworn with tags. " +
-    "Refunds go to the original payment method within 5 business days. " +
-    "Only use these facts. If you don't know something, say a human agent will help. " +
-    "Reply in plain text without Markdown.";
 
 const INPUT_PRICE_PER_MILLION = 1;
 const OUTPUT_PRICE_PER_MILLION = 4;
@@ -57,7 +51,7 @@ app.post("/chat", async (req, res) => {
                 model: MODEL,
                 contents: history,
                 config: {
-                    systemInstruction: SYSTEM_INSTRUCTION,
+                    systemInstruction: SUPPORT_SYSTEM_PROMPT,
                     thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
                 },
             }),
@@ -101,6 +95,7 @@ app.post("/chat", async (req, res) => {
             ((outputTokens + thinkingTokens) / 1_000_000) * OUTPUT_PRICE_PER_MILLION;
 
         const usage = {
+            promptVersion: PROMPT_VERSION,
             input: inputTokens,
             output: outputTokens,
             thinking: thinkingTokens,
