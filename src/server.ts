@@ -102,6 +102,24 @@ app.post("/chat", async (req, res) => {
     res.end();
 });
 
+app.get("/conversations/:id", async (req, res) => {
+    const id = req.params.id;
+
+    if (!UUID_PATTERN.test(id)) {
+        res.status(400).json({ error: "conversationId must be a valid UUID" });
+        return;
+    }
+
+    const messages = await getHistory(id);
+
+    if (messages.length === 0) {
+        res.status(404).json({ error: "Conversation not found" });
+        return;
+    }
+
+    res.json({ conversationId: id, messages });
+});
+
 const PORT = 3000;
 
 app.get("/health", (_req, res) => {
