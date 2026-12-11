@@ -27,7 +27,6 @@
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.137",
-    "@google/genai": "^3.6.1",
     "ai": "^7.1.4",
     "ai-sdk-ollama": "^4.7.0",
     "express": "^5.3.0",

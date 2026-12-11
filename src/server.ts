@@ -1,16 +1,11 @@
-import express from "express";
+import express, { type Response } from "express";
 import { randomUUID } from "node:crypto";
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+import { streamText, type LanguageModelUsage } from "ai";
 import { env } from "./env.js";
+import { getModel, getModelName } from "./llm.js";
 import { getHistory, saveMessage } from "./messages.js";
-import { getStatus, withRetry } from "./retry.js";
 import { PROMPT_VERSION, SUPPORT_SYSTEM_PROMPT } from "./prompts.js";
-
-const ai = new GoogleGenAI({
-    apiKey: env.GEMINI_API_KEY,
-    httpOptions: { timeout: 30_000 },
-});
-const MODEL = "gemini-3.6-flash";
+import { getStatus } from "./retry.js";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -19,6 +14,26 @@ const OUTPUT_PRICE_PER_MILLION = 4;
 
 const app = express();
 app.use(express.json());
+
+function openStream(res: Response, conversationId: string): void {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders();
+    res.write(`data: ${JSON.stringify({ conversationId })}\n\n`);
+}
+
+function estimateCost(usage: LanguageModelUsage | undefined): number {
+    if (env.LLM_PROVIDER === "ollama" || !usage) {
+        return 0;
+    }
+    const input = usage.inputTokens ?? 0;
+    const output = usage.outputTokens ?? 0;
+    const cost =
+        (input / 1_000_000) * INPUT_PRICE_PER_MILLION +
+        (output / 1_000_000) * OUTPUT_PRICE_PER_MILLION;
+    return Number(cost.toFixed(6));
+}
 
 app.post("/chat", async (req, res) => {
     // --- 1. Validate the input (before anything else) ---
@@ -41,68 +56,49 @@ app.post("/chat", async (req, res) => {
     const conversationId: string = requestedId ?? randomUUID();
 
     try {
-        // --- 2. Load history from Postgres and add the new message ---
         const history = await getHistory(conversationId);
-        history.push({ role: "user", parts: [{ text: message }] });
+        history.push({ role: "user", content: message });
 
-        // --- 3. Start the Gemini stream (with retries) BEFORE opening SSE ---
-        const stream = await withRetry(() =>
-            ai.models.generateContentStream({
-                model: MODEL,
-                contents: history,
-                config: {
-                    systemInstruction: SUPPORT_SYSTEM_PROMPT,
-                    thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                },
-            }),
-        );
-
-        // --- 4. Gemini accepted the request: open the SSE stream ---
-        res.setHeader("Content-Type", "text/event-stream");
-        res.setHeader("Cache-Control", "no-cache");
-        res.setHeader("Connection", "keep-alive");
-        res.flushHeaders();
-
-        res.write(`data: ${JSON.stringify({ conversationId })}\n\n`);
-
-        // --- 5. Stream chunks to the customer and collect the full reply ---
+        const result = streamText({
+            model: getModel(),
+            instructions: SUPPORT_SYSTEM_PROMPT,
+            messages: history,
+            maxRetries: 2,
+            timeout: 120_000,
+            providerOptions: { google: { thinkingConfig: { thinkingLevel: "low" } } },
+            onError: () => { },
+        });
         let fullReply = "";
-        let inputTokens = 0;
-        let outputTokens = 0;
-        let thinkingTokens = 0;
+        let usage: LanguageModelUsage | undefined;
 
-        for await (const chunk of stream) {
-            const text = chunk.text ?? "";
-            if (text) {
-                fullReply += text;
-                res.write(`data: ${JSON.stringify({ text })}\n\n`);
-            }
-
-            if (chunk.usageMetadata) {
-                inputTokens = chunk.usageMetadata.promptTokenCount ?? 0;
-                outputTokens = chunk.usageMetadata.candidatesTokenCount ?? 0;
-                thinkingTokens = chunk.usageMetadata.thoughtsTokenCount ?? 0;
+        for await (const part of result.stream) {
+            if (part.type === "text-delta") {
+                if (!res.headersSent) {
+                    openStream(res, conversationId);
+                }
+                fullReply += part.text;
+                res.write(`data: ${JSON.stringify({ text: part.text })}\n\n`);
+            } else if (part.type === "error") {
+                throw part.error;
+            } else if (part.type === "finish") {
+                usage = part.totalUsage;
             }
         }
+        if (!res.headersSent) {
+            openStream(res, conversationId);
+        }
 
-        // --- 6. Save both messages, only after a successful reply ---
         await saveMessage(conversationId, "user", message);
         await saveMessage(conversationId, "model", fullReply);
 
-        // --- 7. Usage event, then done ---
-        const cost =
-            (inputTokens / 1_000_000) * INPUT_PRICE_PER_MILLION +
-            ((outputTokens + thinkingTokens) / 1_000_000) * OUTPUT_PRICE_PER_MILLION;
-
-        const usage = {
+        const summary = {
+            model: getModelName(),
             promptVersion: PROMPT_VERSION,
-            input: inputTokens,
-            output: outputTokens,
-            thinking: thinkingTokens,
-            cost: Number(cost.toFixed(6)),
+            input: usage?.inputTokens ?? 0,
+            output: usage?.outputTokens ?? 0,
+            cost: estimateCost(usage),
         };
-        res.write(`data: ${JSON.stringify({ usage })}\n\n`);
-
+        res.write(`data: ${JSON.stringify({ usage: summary })}\n\n`);
         res.write("data: [DONE]\n\n");
         res.end();
     } catch (error) {

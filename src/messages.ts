@@ -1,4 +1,4 @@
-import type { Content } from "@google/genai";
+import type { ModelMessage } from "ai";
 import { pool } from "./db.js";
 
 export type Role = "user" | "model";
@@ -14,14 +14,14 @@ export async function saveMessage(
     );
 }
 
-export async function getHistory(conversationId: string): Promise<Content[]> {
+export async function getHistory(conversationId: string): Promise<ModelMessage[]> {
     const result = await pool.query<{ role: Role; text: string }>(
         "SELECT role, text FROM messages WHERE conversation_id = $1 ORDER BY id",
         [conversationId],
     );
 
     return result.rows.map((row) => ({
-        role: row.role,
-        parts: [{ text: row.text }],
+        role: row.role === "model" ? "assistant" : "user",
+        content: row.text,
     }));
 }
