@@ -5,7 +5,7 @@ import { env } from "./env.js";
 import { getModel, getModelName } from "./llm.js";
 import { getHistory, saveMessage } from "./messages.js";
 import { PROMPT_VERSION, SUPPORT_SYSTEM_PROMPT } from "./prompts.js";
-import { getStatus } from "./retry.js";
+import { getStatus, isUnreachable } from "./retry.js";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -106,14 +106,19 @@ app.post("/chat", async (req, res) => {
         console.error("Chat failed:", error);
 
         const status = getStatus(error);
-        const friendly =
-            status === 429
-                ? "Our assistant is busy right now. Please try again in a few minutes."
-                : "Sorry, something went wrong. Please try again.";
+        let httpStatus = 500;
+        let friendly = "Sorry, something went wrong. Please try again.";
 
+        if (status === 429) {
+            httpStatus = 503;
+            friendly = "Our assistant is busy right now. Please try again in a few minutes.";
+        } else if (isUnreachable(error)) {
+            httpStatus = 503;
+            friendly = "Our assistant is temporarily unavailable. Please try again in a moment.";
+        }
         if (!res.headersSent) {
             // Error before streaming started: send a normal HTTP error
-            res.status(status === 429 ? 503 : 500).json({ error: friendly });
+            res.status(httpStatus).json({ error: friendly });
         } else {
             // Error during streaming: status already sent, so send an SSE error event
             res.write(`data: ${JSON.stringify({ error: friendly })}\n\n`);
